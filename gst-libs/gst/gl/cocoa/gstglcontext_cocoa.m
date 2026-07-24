@@ -23,6 +23,7 @@
 #endif
 
 #include <Cocoa/Cocoa.h>
+#include <OpenGL/OpenGL.h>
 
 #include "gstglcontext_cocoa.h"
 #include "gstgl_cocoa_private.h"
@@ -220,7 +221,7 @@ gst_gl_context_cocoa_create_context (GstGLContext *context, GstGLAPI gl_api,
   else
     priv->external_gl_context = NULL;
 
-  dispatch_sync (dispatch_get_main_queue (), ^{
+  void (^gl_create_work)(void) = ^{
     NSAutoreleasePool *pool;
     NSOpenGLPixelFormat *fmt = nil;
     GstGLNSView *glView = nil;
@@ -246,6 +247,7 @@ gst_gl_context_cocoa_create_context (GstGLContext *context, GstGLAPI gl_api,
     if (!fmt) {
       gst_object_unref (window);
       GST_WARNING ("cannot create NSOpenGLPixelFormat");
+      [pool release];
       return;
     }
 
@@ -256,6 +258,42 @@ gst_gl_context_cocoa_create_context (GstGLContext *context, GstGLAPI gl_api,
     glContext = [[NSOpenGLContext alloc] initWithFormat:fmt
       shareContext:context_cocoa->priv->external_gl_context];
 
+    /* [leopard] Diagnostic: log the share result explicitly.
+     * initWithFormat:shareContext: returns nil on pixel-format / renderer
+     * mismatch (kCGLBadMatch). This log distinguishes "share group was
+     * established" from "silently didn't share" — the failure mode that
+     * would otherwise surface as black textures in the consumer port. */
+    if (glContext && context_cocoa->priv->external_gl_context) {
+      GST_DEBUG ("NSOpenGLContext share established: this=%p share=%p",
+          glContext, context_cocoa->priv->external_gl_context);
+    } else if (!glContext && context_cocoa->priv->external_gl_context) {
+      GST_ERROR ("NSOpenGLContext share FAILED: initWithFormat:shareContext: "
+          "returned nil (likely renderer mismatch between pixel formats)");
+    } else if (!context_cocoa->priv->external_gl_context) {
+      GST_WARNING ("no external_gl_context set -- share-context propagation "
+          "from GstContext may have been missed");
+    }
+
+    /* [leopard] Diagnostic: capture renderer IDs from both contexts.
+     * If they differ, that's the kCGLBadMatch cause. Works even if
+     * glContext is nil (we can still read the external context's renderer). */
+    {
+      GLint shareRenderer = 0, ourRenderer = 0;
+      if (context_cocoa->priv->external_gl_context) {
+        CGLContextObj shareCGL =
+            (CGLContextObj) [context_cocoa->priv->external_gl_context CGLContextObj];
+        CGLGetParameter (shareCGL, kCGLCPCurrentRendererID, &shareRenderer);
+      }
+      if (glContext) {
+        CGLGetParameter ((CGLContextObj) [glContext CGLContextObj],
+            kCGLCPCurrentRendererID, &ourRenderer);
+      }
+      GST_DEBUG ("CGL renderer IDs: share=0x%x native=0x%x %s",
+          shareRenderer, ourRenderer,
+          (shareRenderer && ourRenderer && shareRenderer == ourRenderer)
+              ? "(MATCH)" : "(unknown or mismatch)");
+    }
+
     GST_DEBUG ("NSOpenGL context created: %"G_GUINTPTR_FORMAT, (guintptr) glContext);
 
     context_cocoa->priv->gl_context = glContext;
@@ -263,7 +301,17 @@ gst_gl_context_cocoa_create_context (GstGLContext *context, GstGLAPI gl_api,
     [glContext setView:glView];
 
     [pool release];
-  });
+  };
+
+  /* [leopard] dispatch_sync to the main queue deadlocks if the calling
+   * thread IS the main thread and no run loop is servicing the queue
+   * (e.g. standalone tools without NSApplication). Run inline in that
+   * case. In the real consumer (WebKit), main runs NSApplication's run
+   * loop so dispatch_sync completes normally. */
+  if ([NSThread isMainThread])
+    gl_create_work ();
+  else
+    dispatch_sync (dispatch_get_main_queue (), gl_create_work);
 
   if (!glContext) {
     g_source_remove (priv->source_id);
@@ -323,6 +371,16 @@ gst_gl_context_cocoa_activate (GstGLContext * context, gboolean activate)
   GstGLContextCocoa *context_cocoa;
 
   context_cocoa = GST_GL_CONTEXT_COCOA (context);
+
+  /* [leopard] Return FALSE if the GL context was never created.
+   * Without this, [nil makeCurrentContext] is a silent no-op and
+   * activate silently reports success — masking a missing
+   * gst_gl_context_create() call. */
+  if (activate && !context_cocoa->priv->gl_context) {
+    GST_WARNING ("activate called with nil gl_context -- "
+        "gst_gl_context_create() was not called or failed");
+    return FALSE;
+  }
 
   if (activate)
     [context_cocoa->priv->gl_context makeCurrentContext];

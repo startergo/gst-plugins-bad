@@ -464,7 +464,9 @@ close_window_cb (gpointer data)
   /* Get notified about changes */
   [self setPostsFrameChangedNotifications:YES];
   [[NSNotificationCenter defaultCenter] addObserver: self selector:@selector(reshape:) name: NSViewFrameDidChangeNotification object: self];
+#if MAC_OS_X_VERSION_MAX_ALLOWED >= 1070
   [self setWantsBestResolutionOpenGLSurface:YES];
+#endif
 
   return self;
 }
