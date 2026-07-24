@@ -71,3 +71,4 @@ Build
 *.trs
 
 /win32/common/config.h-new
+gst-libs/gst/video/bad-video-orc.h
