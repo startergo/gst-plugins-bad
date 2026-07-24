@@ -1,3 +1,4 @@
+#if HAVE_GRAPHENE
 /*
  * GStreamer
  * Copyright (C) 2014 Lubosz Sarnecki <lubosz@gmail.com>
@@ -474,3 +475,4 @@ gst_gl_transformation_callback (gpointer stuff)
 
   gst_gl_context_clear_shader (filter->context);
 }
+#endif /* HAVE_GRAPHENE */
